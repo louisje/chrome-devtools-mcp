@@ -1,0 +1,39 @@
+name: Candidate prebuilt distribution
+on:
+  push:
+    branches: [feature/github-prebuilt]
+    paths-ignore:
+      - 'out/Default/gen/src/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    if: github.repository == 'louisje/chrome-devtools-mcp' && github.ref == 'refs/heads/feature/github-prebuilt'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: mirror
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version-file: mirror/.nvmrc
+      - name: Build pinned DevTools source
+        run: node mirror/scripts/setup-devtools-frontend.ts --gn-args=is_debug=false
+      - name: Stage and verify
+        working-directory: mirror
+        run: |
+          node scripts/stage-npm-package.ts --devtools-dir=../devtools-frontend --dest=.
+          npm run verify-npm-package
+          npm pack --json > "$RUNNER_TEMP/pack.json"
+          mkdir -p "$RUNNER_TEMP/distribution"
+          tar -xzf "$(node -p "require(process.env.RUNNER_TEMP + '/pack.json')[0].filename")" -C "$RUNNER_TEMP/distribution"
+          node "$RUNNER_TEMP/distribution/package/out/Default/gen/src/bin/chrome-devtools-mcp.js" --version
+          node "$RUNNER_TEMP/distribution/package/out/Default/gen/src/bin/chrome-devtools.js" --help
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prebuilt-runtime
+          path: ${{ runner.temp }}/distribution/package/out/Default/gen/src
+          if-no-files-found: error
