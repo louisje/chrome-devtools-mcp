@@ -88,7 +88,12 @@ web_modules/
 
 # Next.js build output
 .next
-/out
+/out/*
+!/out/Default/
+/out/Default/*
+!/out/Default/gen/
+/out/Default/gen/*
+!/out/Default/gen/src/
 
 # Nuxt.js build / generate output
 .nuxt
