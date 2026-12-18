@@ -177,6 +177,30 @@ Find the complete list of server parameters (e.g., `--headless`, `--isolated`, `
 
 For basic browser tasks only, the `--slim` flag exposes a reduced set of tools. See the [Slim tool reference][slim-tool-reference].
 
+### MCP request safety limits
+
+Each MCP `tools/call` request has a 50-second safety deadline, including
+queueing, connecting to the browser, tool execution and response preparation.
+When it expires, the server returns a normal text notice and requests
+cancellation through the existing abort signal. Browser-side operations that
+cannot be cancelled may continue; their existing queue guards remain held
+until execution settles. The server does not restart the browser or disconnect
+the MCP client. Do not automatically retry operations that may have side
+effects.
+
+The serialized MCP tool result (after protocol projection, excluding the
+JSON-RPC envelope) is limited to 50 KiB (51,200 UTF-8 bytes), including text,
+base64 images, structured content and metadata. A larger result is replaced
+in its entirety by a short normal text notice; it is not truncated or saved
+automatically. Narrow the request or use a tool's file output option when
+available. Both safety notices omit `isError`; ordinary in-limit tool errors
+and client cancellation keep their original behavior.
+
+These limits apply to MCP tool calls, not direct calls through the CLI or
+programmatic `McpServer.callTool()`. They bound the caller's wait and response
+size, not the server's memory use or the duration of uncancellable browser
+work. A synchronous Node.js event-loop stall can delay the deadline notice.
+
 ## Advanced Usage
 
 For advanced features such as handling concurrent sessions, persistent user data directories, using a custom or non-standard browser path (`--executablePath`), enabling Chrome Built-in AI APIs in automated sessions, connecting to a running Chrome instance instead of starting a new one, or debugging on Android, see our [Advanced Usage Guide][advanced-usage-guide].

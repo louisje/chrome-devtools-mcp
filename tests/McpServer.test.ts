@@ -21,10 +21,15 @@ import {McpServer} from '../src/index.js';
 import {McpContext} from '../src/McpContext.js';
 import {ClearcutLogger} from '../src/telemetry/ClearcutLogger.js';
 import {CdpScreenRecording} from '../src/third_party/browser.js';
+import type {CallToolResult} from '../src/third_party/index.js';
 import {ToolHandler} from '../src/ToolHandler.js';
 import type {ToolCategory} from '../src/tools/categories.js';
 import type {ToolDefinition} from '../src/tools/ToolDefinition.js';
 import {saveLogsToFile} from '../src/utils/logger.js';
+import {
+  MCP_REQUEST_TIMEOUT_MS,
+  MCP_RESPONSE_MAX_BYTES,
+} from '../src/utils/mcpRequestSafety.js';
 
 import {
   createMockMcpContext,
@@ -78,11 +83,17 @@ describe('McpServer', () => {
     return {server, browserManager, context, config, configParser};
   }
 
-  async function connectClient(server: McpServer): Promise<Client> {
+  async function connectClient(
+    server: McpServer,
+    mode: 'auto' | 'legacy' = 'auto',
+  ): Promise<Client> {
     const [clientTransport, serverTransport] =
       InMemoryTransport.createLinkedPair();
     await server.connect(serverTransport);
-    const client = new Client({name: 'test', version: '1.0.0'});
+    const client = new Client(
+      {name: 'test', version: '1.0.0'},
+      {versionNegotiation: {mode}},
+    );
     await client.connect(clientTransport);
     return client;
   }
@@ -312,6 +323,108 @@ describe('McpServer', () => {
   });
 
   describe('callTool', () => {
+    it('returns a normal safety notice on oversized MCP responses, but leaves direct calls unchanged', async () => {
+      const oversized: CallToolResult = {
+        content: [{type: 'text', text: 'x'.repeat(MCP_RESPONSE_MAX_BYTES)}],
+      };
+      const handle = sinon
+        .stub(ToolHandler.prototype, 'handle')
+        .resolves(oversized);
+      const {server} = await createTestServer();
+      const client = await connectClient(server);
+      try {
+        const result = await client.callTool({
+          name: 'list_pages',
+          arguments: {},
+        });
+        assert.strictEqual(result.isError, undefined);
+        assert.match(JSON.stringify(result.content), /50 KiB safety limit/);
+        assert.ok(JSON.stringify(result).length < 1024);
+        assert.deepStrictEqual(await server.callTool('list_pages'), oversized);
+        handle.resolves({content: [{type: 'text', text: 'next request'}]});
+        assert.deepStrictEqual(
+          (await client.callTool({name: 'list_pages'})).content,
+          [{type: 'text', text: 'next request'}],
+        );
+      } finally {
+        await client.close();
+        await server.close();
+      }
+    });
+
+    const modes: Array<'auto' | 'legacy'> = ['auto', 'legacy'];
+    for (const mode of modes) {
+      it(`limits the projected result and preserves in-limit errors (${mode})`, async () => {
+        // The SDK appends a text fallback to non-object structured content.
+        // Before projection this fits, after projection it exceeds the limit.
+        const raw: CallToolResult = {
+          content: [],
+          structuredContent: 'x'.repeat(30_000),
+        };
+        const handle = sinon
+          .stub(ToolHandler.prototype, 'handle')
+          .resolves(raw);
+        const {server} = await createTestServer();
+        const client = await connectClient(server, mode);
+        try {
+          const result = await client.callTool({name: 'list_pages'});
+          assert.strictEqual(result.isError, undefined);
+          assert.strictEqual(result.structuredContent, undefined);
+          assert.match(JSON.stringify(result.content), /50 KiB safety limit/);
+          const original: CallToolResult = {
+            content: [{type: 'text', text: 'ordinary failure'}],
+            isError: true,
+          };
+          handle.resolves(original);
+          assert.deepStrictEqual(
+            await client.callTool({name: 'list_pages'}),
+            original,
+          );
+        } finally {
+          await client.close();
+          await server.close();
+        }
+      });
+    }
+
+    it('returns a normal safety notice after 50 seconds and keeps the MCP connection usable', async () => {
+      const started = Promise.withResolvers<AbortSignal>();
+      const late = Promise.withResolvers<void>();
+      const handle = sinon.stub(ToolHandler.prototype, 'handle');
+      handle.onFirstCall().callsFake(async (_args, options) => {
+        const signal = options?.signal;
+        assert.ok(signal);
+        started.resolve(signal);
+        await late.promise;
+        signal.throwIfAborted();
+        return {content: []};
+      });
+      handle.resolves({content: [{type: 'text', text: 'next request'}]});
+      const {server} = await createTestServer();
+      const client = await connectClient(server);
+      const clock = sinon.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout', 'performance'],
+      });
+      try {
+        const pending = client.callTool({name: 'list_pages'});
+        const signal = await started.promise;
+        await clock.tickAsync(MCP_REQUEST_TIMEOUT_MS);
+        const result = await pending;
+        assert.strictEqual(result.isError, undefined);
+        assert.match(JSON.stringify(result.content), /50-second safety limit/);
+        assert.strictEqual(signal.aborted, true);
+        assert.deepStrictEqual(
+          (await client.callTool({name: 'list_pages'})).content,
+          [{type: 'text', text: 'next request'}],
+        );
+      } finally {
+        late.resolve();
+        clock.restore();
+        await client.close();
+        await server.close();
+      }
+    });
+
     it('forwards the MCP request signal through the dispatcher', async () => {
       const started = Promise.withResolvers<AbortSignal>();
       const aborted = Promise.withResolvers<void>();

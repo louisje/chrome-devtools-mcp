@@ -17,6 +17,7 @@ for_agents_test_module("utils") {
     "id.test.ts",
     "keyboard.test.ts",
     "logger.test.ts",
+    "mcpRequestSafety.test.ts",
     "network.test.ts",
     "pagination.test.ts",
     "raceWithSignal.test.ts",

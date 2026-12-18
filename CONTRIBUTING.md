@@ -63,6 +63,53 @@ cd for_agents
 npm run build
 ```
 
+### Building changes from a standalone GitHub mirror
+
+The mirror does not contain the Chromium DevTools Frontend bundles or GN
+toolchain, so `npm install && npm run build` alone cannot build it. The CI
+helper `scripts/setup-devtools-frontend.ts` checks out the exact upstream
+revision recorded in the mirror's `GitOrigin-RevId` trailer and syncs its build
+dependencies. For local changes, first run it with `--skip-build` in a separate
+directory, then copy the changed source and BUILD.gn files (including new
+files) into its `for_agents/` directory before building. The helper does not
+overlay uncommitted mirror changes automatically. Use a clean destination,
+not your active installation.
+
+```sh
+mirror="$(pwd)" # Run from the mirror's root.
+build_dir="$(mktemp -d)"
+node "$mirror/scripts/setup-devtools-frontend.ts" --mirror "$mirror" \
+  --dest "$build_dir/devtools-frontend" \
+  --depot-tools "$build_dir/depot_tools" --skip-build
+# Copy the local changed files to "$build_dir/devtools-frontend/for_agents/".
+cd "$build_dir/devtools-frontend"
+export PATH="$build_dir/depot_tools:$PATH"
+# macOS: use the pinned build tools installed by the setup helper.
+export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--max_old_space_size=4096"
+buildtools/mac/gn gen out/Default
+third_party/ninja/ninja -C out/Default for_agents
+cd for_agents
+# Set PUPPETEER_EXECUTABLE_PATH to the Chrome for Testing executable.
+hook_url=$(node -p "require('node:url').pathToFileURL(require('node:path').resolve('../scripts/node_modules_hook.mjs')).href")
+export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--import $hook_url"
+NODE_TEST_REPORTER=spec npm run test:no-build -- --test-concurrency=1
+# Stage the compiled JavaScript into an isolated destination, if required:
+node scripts/stage-npm-package.ts --devtools-dir=.. --dest="$build_dir/staged"
+```
+
+On macOS, if the synced Chrome archive has lost executable permissions or
+framework symlinks, extract the matching official Chrome for Testing ZIP with
+`ditto -x -k` and point `PUPPETEER_EXECUTABLE_PATH` at its executable.
+Verify startup with an isolated profile before running the suite.
+
+For focused changes that only touch the MCP request boundary, a quicker
+isolated check is to type-check the new utility against the pinned MCP SDK,
+transpile the changed entry point and utility into a temporary copy of the
+matching published npm package, and exercise its MCP transport there.
+This is a partial build/test against release bundles, not a replacement for
+the full pinned-source GN build. In particular, if the mirror HEAD is ahead
+of the npm release, untouched modules may differ.
+
 Run commands below from the `for_agents/` directory (make sure you are using the Node version specified in `.nvmrc`).
 
 ### Testing with @modelcontextprotocol/inspector

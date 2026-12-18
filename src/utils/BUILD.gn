@@ -24,6 +24,7 @@ for_agents_module("utils") {
     "keyboard.ts",
     "logger.ts",
     "logpoint.ts",
+    "mcpRequestSafety.ts",
     "network.ts",
     "pagination.ts",
     "polyfill.ts",
