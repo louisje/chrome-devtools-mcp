@@ -5,6 +5,8 @@ on:
     paths-ignore:
       - 'out/Default/gen/src/**'
       - '.github/workflows/github-install-acceptance.yml'
+      - '.github/workflows/promotion-rehearsal.yml'
+      - 'docs/distribution-promotion.md'
   workflow_dispatch:
 concurrency:
   group: candidate-distribution-${{ github.ref }}
