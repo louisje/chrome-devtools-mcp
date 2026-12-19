@@ -60,13 +60,13 @@ fetch devtools-frontend
 cd devtools-frontend
 gclient sync
 cd for_agents
-npm run build
+npm run build:gn
 ```
 
 ### Building changes from a standalone GitHub mirror
 
 The mirror does not contain the Chromium DevTools Frontend bundles or GN
-toolchain, so `npm install && npm run build` alone cannot build it. The CI
+toolchain, so `npm install && npm run build:gn` alone cannot build it. The CI
 helper `scripts/setup-devtools-frontend.ts` checks out the exact upstream
 revision recorded in the mirror's `GitOrigin-RevId` trailer and syncs its build
 dependencies. For local changes, first run it with `--skip-build` in a separate
