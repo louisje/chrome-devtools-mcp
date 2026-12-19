@@ -4,7 +4,11 @@ on:
     branches: [feature/github-prebuilt]
     paths-ignore:
       - 'out/Default/gen/src/**'
+      - '.github/workflows/github-install-acceptance.yml'
   workflow_dispatch:
+concurrency:
+  group: candidate-distribution-${{ github.ref }}
+  cancel-in-progress: false
 permissions:
   contents: read
 jobs:
@@ -25,6 +29,7 @@ jobs:
         run: |
           rev=$(git -C mirror log --format='%(trailers:key=GitOrigin-RevId,valueonly)' | awk '/^[0-9a-f]{40}$/ && !found {print; found=1}')
           test -n "$rev"
+          echo "UPSTREAM_REV=$rev" >> "$GITHUB_ENV"
           node mirror/scripts/setup-devtools-frontend.ts --rev "$rev" --skip-build
           for f in src/index.ts src/utils/BUILD.gn src/utils/mcpRequestSafety.ts tests/McpServer.test.ts tests/utils/BUILD.gn tests/utils/mcpRequestSafety.test.ts; do
             cp "mirror/$f" "devtools-frontend/for_agents/$f"
@@ -46,6 +51,12 @@ jobs:
           tar -xzf "$(node -p "require(process.env.RUNNER_TEMP + '/pack.json')[0].filename")" -C "$RUNNER_TEMP/distribution"
           node "$RUNNER_TEMP/distribution/package/out/Default/gen/src/bin/chrome-devtools-mcp.js" --version
           node "$RUNNER_TEMP/distribution/package/out/Default/gen/src/bin/chrome-devtools.js" --help
+      - name: Record distribution provenance
+        working-directory: ${{ runner.temp }}/distribution/package/out/Default/gen/src
+        run: |
+          find . -type f ! -name SHA256SUMS ! -name BUILD-PROVENANCE.json -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+          node -e 'const fs=require("node:fs"); fs.writeFileSync("BUILD-PROVENANCE.json",JSON.stringify({source:process.env.GITHUB_SHA,upstream:process.env.UPSTREAM_REV,run:process.env.GITHUB_RUN_ID,attempt:process.env.GITHUB_RUN_ATTEMPT},null,2)+"\n")'
+          sha256sum -c SHA256SUMS
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: prebuilt-runtime
@@ -74,6 +85,12 @@ jobs:
           test -f out/Default/gen/src/bin/chrome-devtools-mcp.js
           test -f out/Default/gen/src/utils/mcpRequestSafety.js
           grep -q withMcpRequestSafety out/Default/gen/src/index.js
+          (
+            cd out/Default/gen/src
+            sha256sum -c SHA256SUMS
+            node -e 'const p=require("./BUILD-PROVENANCE.json"); if(p.source!==process.env.SOURCE_SHA || p.run!==process.env.GITHUB_RUN_ID) process.exit(1)'
+          )
+          test "$(git ls-remote origin refs/heads/feature/github-prebuilt | cut -f1)" = "$SOURCE_SHA"
           git add -f out/Default/gen/src
           git diff --cached --quiet && exit 0
           git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m "Stage prebuilt runtime for $SOURCE_SHA"
