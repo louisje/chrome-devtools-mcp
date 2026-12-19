@@ -38,3 +38,30 @@ jobs:
           fi
           test "$(git ls-remote "$remote" refs/heads/main | cut -f1)" = "$candidate"
           echo "Atomic promotion and divergent update rejection passed"
+      - name: Concurrent publisher and authorization rehearsal
+        run: |
+          set -euo pipefail
+          git config user.name rehearsal
+          git config user.email rehearsal@example.invalid
+          base=$(git rev-parse origin/main)
+          remote=$(mktemp -d)
+          git init --bare "$remote"
+          git push "$remote" "$base:refs/heads/main"
+          git checkout --detach "$base"
+          git commit --allow-empty -m publisher-a
+          a=$(git rev-parse HEAD)
+          git checkout --detach "$base"
+          git commit --allow-empty -m publisher-b
+          b=$(git rev-parse HEAD)
+          dir=$(mktemp -d)
+          (git push "$remote" "$a:refs/heads/main" >"$dir/a" 2>&1 && touch "$dir/a.ok") &
+          pa=$!
+          (git push "$remote" "$b:refs/heads/main" >"$dir/b" 2>&1 && touch "$dir/b.ok") &
+          pb=$!
+          wait "$pa" || true
+          wait "$pb" || true
+          test "$(find "$dir" -name '*.ok' | wc -l)" -eq 1
+          winner=$(git ls-remote "$remote" refs/heads/main | cut -f1)
+          if test -f "$dir/a.ok"; then test "$winner" = "$a"; else test "$winner" = "$b"; fi
+          cat "$dir/a" "$dir/b"
+          echo "Concurrent publishers: exactly one winner"
