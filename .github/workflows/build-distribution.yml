@@ -32,8 +32,33 @@ jobs:
           tar -xzf "$(node -p "require(process.env.RUNNER_TEMP + '/pack.json')[0].filename")" -C "$RUNNER_TEMP/distribution"
           node "$RUNNER_TEMP/distribution/package/out/Default/gen/src/bin/chrome-devtools-mcp.js" --version
           node "$RUNNER_TEMP/distribution/package/out/Default/gen/src/bin/chrome-devtools.js" --help
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: prebuilt-runtime
           path: ${{ runner.temp }}/distribution/package/out/Default/gen/src
           if-no-files-found: error
+  stage-candidate:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+      - name: Remove previous staged output
+        run: rm -rf out/Default/gen/src
+      - uses: actions/download-artifact@v4
+        with:
+          name: prebuilt-runtime
+          path: out/Default/gen/src
+      - name: Commit validated distribution to candidate only
+        env:
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          test "$GITHUB_REF" = refs/heads/feature/github-prebuilt
+          test -f out/Default/gen/src/bin/chrome-devtools-mcp.js
+          git add -f out/Default/gen/src
+          git diff --cached --quiet && exit 0
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m "Stage prebuilt runtime for $SOURCE_SHA"
+          git push origin HEAD:refs/heads/feature/github-prebuilt
