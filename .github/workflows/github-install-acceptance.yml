@@ -21,7 +21,7 @@ jobs:
       - name: Install and execute from GitHub
         env:
           METHOD: ${{ matrix.method }}
-          SPEC: github:louisje/chrome-devtools-mcp#05eeecd
+          SPEC: github:louisje/chrome-devtools-mcp#198d6822c4e6abc4799d5efe86af5fa43f449ba2
         run: |
           set -euo pipefail
           cd "$(mktemp -d)"
@@ -47,3 +47,53 @@ jobs:
               npx --yes --package "$SPEC" chrome-devtools --help
             fi
           fi
+      - name: Final runtime acceptance
+        if: matrix.method == 'npm12'
+        env:
+          SPEC: github:louisje/chrome-devtools-mcp#198d6822c4e6abc4799d5efe86af5fa43f449ba2
+        run: |
+          set -euo pipefail
+          cd "$(mktemp -d)"
+          export npm_config_allow_git=root
+          npm init -y
+          npm install "$SPEC"
+          npm install @modelcontextprotocol/sdk
+          runtime="$PWD/node_modules/chrome-devtools-mcp/out/Default/gen/src"
+          (cd "$runtime" && sha256sum -c SHA256SUMS)
+          export RUNTIME="$runtime"
+          cat > acceptance.mjs <<'JS'
+          import assert from 'node:assert/strict';
+          import {pathToFileURL} from 'node:url';
+          import {Client} from '@modelcontextprotocol/sdk/client/index.js';
+          import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
+          const {withMcpRequestSafety:guard}=await import(pathToFileURL(process.env.RUNTIME+'/utils/mcpRequestSafety.js'));
+          const signal=new AbortController().signal;
+          const normal={content:[{type:'text',text:'ok'}]};
+          assert.deepEqual(await guard('normal',signal,async()=>normal),normal);
+          const oversized=await guard('oversized',signal,async()=>({content:[{type:'text',text:'x'.repeat(52000)}]}));
+          assert.equal(oversized.isError,undefined);
+          assert.match(oversized.content[0].text,/50 KiB/);
+          let cancelled=false;
+          const start=performance.now();
+          const timed=await guard('timeout',signal,s=>new Promise((resolve,reject)=>s.addEventListener('abort',()=>{cancelled=true;reject(s.reason)},{once:true})));
+          const elapsed=performance.now()-start;
+          assert.ok(elapsed>=49500 && elapsed<60000, String(elapsed));
+          assert.equal(timed.isError,undefined);
+          assert.match(timed.content[0].text,/50-second/);
+          assert.ok(cancelled);
+          assert.deepEqual(await guard('next',signal,async()=>normal),normal);
+          console.log('Guard acceptance passed, elapsed:',elapsed);
+          const client=new Client({name:'candidate-acceptance',version:'1'});
+          const transport=new StdioClientTransport({command:process.execPath,args:[process.env.RUNTIME+'/bin/chrome-devtools-mcp.js','--headless','--isolated'],stderr:'inherit'});
+          try {
+            await client.connect(transport);
+            const tools=await client.listTools();
+            assert.ok(tools.tools.some(t=>t.name==='list_pages'));
+            const result=await client.callTool({name:'list_pages',arguments:{}});
+            assert.ok(!result.isError,JSON.stringify(result));
+            const next=await client.callTool({name:'list_pages',arguments:{}});
+            assert.ok(!next.isError,JSON.stringify(next));
+            console.log('MCP stdio normal and subsequent requests passed');
+          } finally { await client.close(); }
+          JS
+          node acceptance.mjs
