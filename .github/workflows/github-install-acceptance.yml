@@ -1,0 +1,49 @@
+name: GitHub install acceptance
+on:
+  push:
+    branches: [feature/github-prebuilt]
+    paths:
+      - '.github/workflows/github-install-acceptance.yml'
+permissions:
+  contents: read
+jobs:
+  install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        method: [npm11, npm12, npx11, npx12, bunx]
+    steps:
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24'
+      - name: Install and execute from GitHub
+        env:
+          METHOD: ${{ matrix.method }}
+          SPEC: github:louisje/chrome-devtools-mcp#05eeecd
+        run: |
+          set -euo pipefail
+          cd "$(mktemp -d)"
+          export npm_config_cache="$PWD/npm-cache"
+          export BUN_INSTALL_CACHE_DIR="$PWD/bun-cache"
+          if [[ "$METHOD" == bunx ]]; then
+            npm install --global bun@1.4.5
+            bun --version
+            bunx --package "$SPEC" chrome-devtools-mcp --version
+            bunx --package "$SPEC" chrome-devtools --help
+          else
+            npm install --global "npm@${METHOD: -2}"
+            npm --version
+            export npm_config_allow_git=root
+            if [[ "$METHOD" == npm* ]]; then
+              npm init -y
+              npm install "$SPEC" --foreground-scripts
+              ./node_modules/.bin/chrome-devtools-mcp --version
+              ./node_modules/.bin/chrome-devtools --help
+              node --input-type=module -e 'import assert from "node:assert/strict"; import {withMcpRequestSafety,MCP_REQUEST_TIMEOUT_MS,MCP_RESPONSE_MAX_BYTES} from "./node_modules/chrome-devtools-mcp/out/Default/gen/src/utils/mcpRequestSafety.js"; assert.equal(MCP_REQUEST_TIMEOUT_MS,50000); assert.equal(MCP_RESPONSE_MAX_BYTES,51200); const r=await withMcpRequestSafety("test",new AbortController().signal,async()=>({content:[{type:"text",text:"x".repeat(52000)}]})); assert.equal(r.isError,undefined); assert.match(r.content[0].text,/50 KiB/);'
+            else
+              npx --yes --package "$SPEC" chrome-devtools-mcp --version
+              npx --yes --package "$SPEC" chrome-devtools --help
+            fi
+          fi
