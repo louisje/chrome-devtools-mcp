@@ -1,0 +1,40 @@
+name: Atomic promotion rehearsal
+on:
+  push:
+    branches: [feature/github-prebuilt]
+    paths:
+      - '.github/workflows/promotion-rehearsal.yml'
+permissions:
+  contents: read
+jobs:
+  rehearse:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify candidate and rehearse atomic promotion
+        run: |
+          set -euo pipefail
+          candidate=$(git rev-parse 224cf7e)
+          source=$(git show "$candidate:out/Default/gen/src/BUILD-PROVENANCE.json" | node -pe 'JSON.parse(require("fs").readFileSync(0,"utf8")).source')
+          test "$(git rev-parse "$candidate^")" = "$source"
+          git merge-base --is-ancestor origin/main "$candidate"
+          git checkout --detach "$candidate"
+          (cd out/Default/gen/src && sha256sum -c SHA256SUMS)
+          git config user.name rehearsal
+          git config user.email rehearsal@example.invalid
+          remote=$(mktemp -d)
+          git init --bare "$remote"
+          git push "$remote" origin/main:refs/heads/main
+          base=$(git rev-parse origin/main)
+          git push "$remote" "$candidate:refs/heads/main"
+          test "$(git ls-remote "$remote" refs/heads/main | cut -f1)" = "$candidate"
+          git checkout --detach "$base"
+          git commit --allow-empty -m divergent
+          if git push "$remote" HEAD:refs/heads/main; then
+            echo "Unexpected non-fast-forward acceptance"; exit 1
+          fi
+          test "$(git ls-remote "$remote" refs/heads/main | cut -f1)" = "$candidate"
+          echo "Atomic promotion and divergent update rejection passed"
