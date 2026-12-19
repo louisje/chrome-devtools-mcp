@@ -862,7 +862,7 @@ SOFTWARE.
 
 Name: devtools-frontend
 URL: https://github.com/ChromeDevTools/devtools-frontend
-Version: da35b27d38402d9bd7e96d798a1ee5ff22261a7d
+Version: 68e31a1ffb0cf401f6dfeda837e3c7c9bdf53938
 License: Apache-2.0
 
 // Copyright 2014 The Chromium Authors

@@ -72,6 +72,7 @@ import { parseDurationMs } from './utils/duration.js';
 import { getErrorMessage } from './utils/errorHandling.js';
 import { IdleTimer } from './utils/IdleTimer.js';
 import { logger } from './utils/logger.js';
+import { withMcpRequestSafety } from './utils/mcpRequestSafety.js';
 import { TaskRunner } from './utils/TaskRunner.js';
 import { VERSION } from './version.js';
 /**
@@ -481,11 +482,10 @@ export class McpServer {
             if (!entry) {
                 throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Tool ${request.params.name} not found`);
             }
-            const result = await this.#handleToolCall(entry.handler, request.params.arguments, {
-                viaMcp: true,
-                signal: ctx.mcpReq.signal,
+            return await withMcpRequestSafety(request.params.name, ctx.mcpReq.signal, async (signal) => {
+                const result = await this.#handleToolCall(entry.handler, request.params.arguments, { viaMcp: true, signal });
+                return this.server.server.projectCallToolResult(result, undefined);
             });
-            return this.server.server.projectCallToolResult(result, undefined);
         });
     }
     #registerTool(tool) {

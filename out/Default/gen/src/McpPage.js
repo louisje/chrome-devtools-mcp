@@ -329,7 +329,6 @@ export class McpPage {
             this.#networkOverrideManager = new NetworkOverrideManager(page, this.#config);
             page.on('dialog', this.#dialogHandler);
             page.on('close', this.#pageCloseHandler);
-            page.on('framenavigatednewdocument', this.#onNewDocument);
             this.#networkCollector = new NetworkCollector(page, {
                 maxNavigationSaved: this.#config.resolved.maxNavigationSaved,
             });
@@ -785,21 +784,6 @@ export class McpPage {
         const helper = this.createWaitForHelper(this.cpuThrottlingRate, getNetworkMultiplierFromString(this.networkConditions));
         return helper.waitForEventsAfterAction(action, options);
     }
-    #onNewDocument = (frame) => {
-        if (frame === this.#pptrPage?.mainFrame()) {
-            this.#clearSnapshot();
-        }
-    };
-    #clearSnapshot() {
-        this.textSnapshot = null;
-        this.uniqueBackendNodeIdToMcpId.clear();
-        for (const handle of this.extraHandles) {
-            void handle.dispose().catch(error => {
-                logger?.('Failed to dispose a retained snapshot element', error);
-            });
-        }
-        this.extraHandles = [];
-    }
     #cleanupPageResources() {
         this.#isRunningPerformanceTrace = false;
         this.#dialog = undefined;
@@ -813,8 +797,6 @@ export class McpPage {
         }
         this.#pptrPage?.off('dialog', this.#dialogHandler);
         this.#pptrPage?.off('close', this.#pageCloseHandler);
-        this.#pptrPage?.off('framenavigatednewdocument', this.#onNewDocument);
-        this.#clearSnapshot();
         void this.#networkOverrideManager?.dispose();
         this.#networkCollector?.dispose();
         this.#consoleCollector?.dispose();
@@ -837,6 +819,14 @@ export class McpPage {
         this.#networkOverrideManager = undefined;
         this.#networkCollector = undefined;
         this.#consoleCollector = undefined;
+        this.textSnapshot = null;
+        this.uniqueBackendNodeIdToMcpId.clear();
+        for (const handle of this.extraHandles) {
+            void handle.dispose().catch(() => {
+                // Already disposed with the page.
+            });
+        }
+        this.extraHandles = [];
         this.emulationSettings = {};
     }
     dispose() {

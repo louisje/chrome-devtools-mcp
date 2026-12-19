@@ -295,7 +295,11 @@ export class TextSnapshot {
     // in the tree and inserting the node as a child. The ancestor's child nodes are re-parented if necessary.
     static async #insertExtraNodes(page, idToNode, seenUniqueIds, snapshotId, idCounter, rootNodeWithId, seenBackendNodeIds, extraHandles) {
         const { uniqueBackendNodeIdToMcpId } = page;
-        const createExtraNode = (handle, backendNodeId, tagValue) => {
+        const createExtraNode = async (handle) => {
+            const backendNodeId = await handle.backendNodeId();
+            if (!backendNodeId || seenBackendNodeIds.has(backendNodeId)) {
+                return null;
+            }
             const uniqueBackendId = `custom_${backendNodeId}`;
             if (seenUniqueIds.has(uniqueBackendId)) {
                 return null;
@@ -311,6 +315,8 @@ export class TextSnapshot {
                 uniqueBackendNodeIdToMcpId.set(uniqueBackendId, id);
             }
             seenUniqueIds.add(uniqueBackendId);
+            const tagHandle = await handle.getProperty('localName');
+            const tagValue = await tagHandle.jsonValue();
             const extraNode = {
                 role: tagValue,
                 id,
@@ -381,50 +387,13 @@ export class TextSnapshot {
             page.extraHandles = extraHandles;
         }
         const reorgInfo = [];
-        const discardHandle = async (handle) => {
-            page.extraHandles = page.extraHandles.filter(item => item !== handle);
-            try {
-                await handle.dispose();
-            }
-            catch (error) {
-                logger?.('Failed to dispose a retained snapshot element', error);
-            }
-        };
         for (const handle of page.extraHandles) {
-            // An iframe can disappear even when the main document stays alive.
-            // Resolve the handle before recording any IDs for this snapshot.
-            let backendNodeId;
-            let tagValue;
-            let attachTarget;
-            try {
-                backendNodeId = await handle.backendNodeId();
-                const { isConnected, localName } = await handle.evaluate(element => ({
-                    isConnected: element.isConnected,
-                    localName: element.localName,
-                }));
-                if (!isConnected && !extraHandles.length) {
-                    await discardHandle(handle);
-                    continue;
-                }
-                if (!backendNodeId || seenBackendNodeIds.has(backendNodeId)) {
-                    continue;
-                }
-                tagValue = localName;
-                attachTarget = (await findAncestorNode(handle)) ?? rootNodeWithId;
-            }
-            catch (error) {
-                if (extraHandles.length) {
-                    throw error;
-                }
-                logger?.('Failed to read a retained snapshot element', error);
-                await discardHandle(handle);
-                continue;
-            }
-            const extraNode = createExtraNode(handle, backendNodeId, tagValue);
+            const extraNode = await createExtraNode(handle);
             if (!extraNode) {
                 continue;
             }
             idToNode.set(extraNode.id, extraNode);
+            const attachTarget = (await findAncestorNode(handle)) || rootNodeWithId;
             const descendantIds = await findDescendantNodes(page, extraNode.backendNodeId, 'extraHandle');
             reorgInfo.push({ extraNode, attachTarget, descendantIds });
         }
