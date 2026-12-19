@@ -92,17 +92,22 @@ jobs:
             assert.ok(tools.tools.some(t=>t.name==='list_pages'));
             const result=await client.callTool({name:'list_pages',arguments:{}});
             assert.ok(!result.isError,JSON.stringify(result));
-            const large=await client.callTool({name:'evaluate_script',arguments:{function:"() => 'x'.repeat(75000)",waitForStableDom:false}});
+            const selected=result.structuredContent?.pages?.find(p=>p.selected) ?? result.structuredContent?.pages?.[0];
+            const match=result.content.filter(c=>c.type==='text').map(c=>c.text).join('\n').match(/^\s*(\d+):\s+.*$/m);
+            const pageId=selected?.id ?? (match ? Number(match[1]) : undefined);
+            assert.ok(Number.isInteger(pageId),JSON.stringify(result));
+            console.log('Using discovered pageId:',pageId);
+            const large=await client.callTool({name:'evaluate_script',arguments:{pageId,function:"() => 'x'.repeat(75000)",waitForStableDom:false}});
             assert.equal(large.isError,undefined,JSON.stringify(large));
             assert.match(JSON.stringify(large.content),/50 KiB safety limit/);
             const started=performance.now();
-            const timeout=await client.callTool({name:'evaluate_script',arguments:{function:"async () => { await new Promise(r=>setTimeout(r,55000)); return 'late'; }",waitForStableDom:false}},undefined,{timeout:70000});
+            const timeout=await client.callTool({name:'evaluate_script',arguments:{pageId,function:"async () => { await new Promise(r=>setTimeout(r,55000)); return 'late'; }",waitForStableDom:false}},undefined,{timeout:70000});
             const duration=performance.now()-started;
             assert.equal(timeout.isError,undefined,JSON.stringify(timeout));
             assert.match(JSON.stringify(timeout.content),/50-second safety limit/);
             assert.ok(duration>=49500 && duration<60000,String(duration));
             console.log('STDIO guards passed, elapsed:',duration);
-            const next=await client.callTool({name:'list_pages',arguments:{}});
+            const next=await client.callTool({name:'list_pages',arguments:{}},undefined,{timeout:70000});
             assert.ok(!next.isError,JSON.stringify(next));
             console.log('MCP stdio normal and subsequent requests passed');
           } finally { await client.close(); }
