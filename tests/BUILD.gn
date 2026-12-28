@@ -59,6 +59,7 @@ for_agents_test_module("root_tests") {
     "network_blocking.test.ts",
     "network_overrides.test.ts",
     "resultsink-reporter.test.ts",
+    "response-factory-bun.test.ts",
     "roots.test.ts",
     "run-tests.test.ts",
     "shutdown.test.ts",

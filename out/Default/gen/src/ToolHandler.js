@@ -88,15 +88,18 @@ let responseFactory;
  * Loads the response classes on first use, because they import the browser
  * bundle through the formatters.
  */
-function loadResponseFactory() {
-    responseFactory ??= Promise.all([
-        import('./McpResponse.js'),
-        import('./SlimMcpResponse.js'),
-    ]).then(([mcpResponseModule, slimMcpResponseModule]) => (slim, config) => {
-        return slim
-            ? new slimMcpResponseModule.SlimMcpResponse(config)
-            : new mcpResponseModule.McpResponse(config);
-    });
+export function loadResponseFactory() {
+    responseFactory ??= (async () => {
+        // Bun can evaluate these sibling imports concurrently and access the
+        // superclass binding before McpResponse has finished initialization.
+        const mcpResponseModule = await import('./McpResponse.js');
+        const slimMcpResponseModule = await import('./SlimMcpResponse.js');
+        return (slim, config) => {
+            return slim
+                ? new slimMcpResponseModule.SlimMcpResponse(config)
+                : new mcpResponseModule.McpResponse(config);
+        };
+    })();
     return responseFactory;
 }
 function buildDisabledMessage(toolName, flag, categoryLabel) {
