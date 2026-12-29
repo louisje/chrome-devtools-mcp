@@ -282,7 +282,11 @@ export async function withMcpContext(
       Locator,
     );
 
-    response.setPage(context.getSelectedMcpPage());
+    const selectedPage = context.getSelectedMcpPage();
+    if (!selectedPage.isUnloaded()) {
+      await selectedPage.init({emulateFocus: false});
+    }
+    response.setPage(selectedPage);
 
     try {
       await cb(response, context, parsedArgs);

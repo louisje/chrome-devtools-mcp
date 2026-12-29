@@ -63,6 +63,7 @@ export const selectPage: ToolFactory = defineTool((args: ParsedArguments) => ({
   handler: async (request, response, context) => {
     const page = context.getPageById(request.params.pageId);
     await page.init({emulateFocus: true});
+    request.signal?.throwIfAborted();
     context.selectPage(page);
     response.setIncludePages(true);
     response.setListThirdPartyDeveloperTools();

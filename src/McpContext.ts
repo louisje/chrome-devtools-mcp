@@ -391,30 +391,44 @@ export class McpContext implements Context, BrowserlessContext {
    * changed since the last call (e.g. after a reconnect), all
    * browser-dependent state is rebuilt for the new browser.
    */
-  async ensureBrowser(deadline?: number): Promise<Browser> {
+  async ensureBrowser(
+    deadline?: number,
+    signal?: AbortSignal,
+    onAbort?: (browser: Browser) => void,
+  ): Promise<Browser> {
     const browser = await this.#options.getBrowser(deadline);
-    if (browser === this.#browser && this.#browserReady) {
-      // Joins a still pending initialization instead of handing out
-      // half-initialized state.
-      await this.#browserReady;
-      return browser;
+    const abort = (): void => onAbort?.(browser);
+    if (signal?.aborted) {
+      abort();
+      signal.throwIfAborted();
     }
-
-    this.#resetBrowserState();
-    this.#browser = browser;
-    const ready = this.#initBrowserState(browser);
-    this.#browserReady = ready;
+    signal?.addEventListener('abort', abort, {once: true});
     try {
-      await ready;
-      return browser;
-    } catch (err) {
-      // Leave no half-initialized state behind, the next call starts over. If
-      // a later call already installed another browser, its state is left
-      // intact.
-      if (this.#browserReady === ready) {
+      if (browser === this.#browser && this.#browserReady) {
+        await this.#browserReady;
+      } else {
         this.#resetBrowserState();
+        this.#browser = browser;
+        const ready = this.#initBrowserState(browser);
+        this.#browserReady = ready;
+        try {
+          await ready;
+        } catch (err) {
+          if (this.#browserReady === ready) {
+            this.#resetBrowserState();
+          }
+          throw err;
+        }
       }
-      throw err;
+      signal?.throwIfAborted();
+      if (this.#browser !== browser || !browser.connected) {
+        throw new Error(
+          'Browser disconnected or was replaced while initializing.',
+        );
+      }
+      return browser;
+    } finally {
+      signal?.removeEventListener('abort', abort);
     }
   }
 
@@ -1046,15 +1060,8 @@ export class McpContext implements Context, BrowserlessContext {
       }
     }
 
-    if (
-      this.#selectedPage &&
-      !this.#selectedPage.isClosed() &&
-      !this.#selectedPage.isUnloaded()
-    ) {
-      // Automatic page snapshots must preserve real focus on untouched tabs.
-      await this.#selectedPage.init({emulateFocus: false});
-    }
-
+    // Discovery must not attach to or initialize the selected page. Page
+    // operations initialize it explicitly when they need a Puppeteer Page.
     return pages;
   }
 

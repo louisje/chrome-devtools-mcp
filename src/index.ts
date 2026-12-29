@@ -249,7 +249,7 @@ export class McpServer {
     }
     this.#configWatcher?.dispose();
     this.#configWatcher = undefined;
-    const watcher = new ConfigWatcher(configPath, content =>
+    const watcher: ConfigWatcher = new ConfigWatcher(configPath, content =>
       this.#reloadConfig(watcher, configPath, content),
     );
     try {
@@ -479,6 +479,7 @@ export class McpServer {
       this.#config,
       () => this.#getContext(),
       () => this.#browserManager.abandonPendingAttempt(),
+      browser => this.#browserManager.disconnectOwnedConnection(browser),
     );
   }
 

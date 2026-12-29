@@ -37,6 +37,7 @@ import {
 import {getErrorMessage, toError} from './utils/errorHandling.js';
 import {fileUrlToPathWithPosixFallback} from './utils/files.js';
 import {logger} from './utils/logger.js';
+import {MCP_REQUEST_TIMEOUT_MS} from './utils/mcpRequestSafety.js';
 import {raceWithSignal} from './utils/raceWithSignal.js';
 import {raceWithTimeout} from './utils/raceWithTimeout.js';
 import type {TaskQueue} from './utils/TaskRunner.js';
@@ -280,6 +281,9 @@ export class ToolHandler {
     config: ReadonlyServerConfig,
     private readonly getContext: () => Promise<McpContext>,
     private readonly abandonPendingBrowserAttemptOnTimeout: () => void,
+    private readonly disconnectOwnedConnection?: (
+      browser: Browser,
+    ) => Promise<void>,
   ) {
     this.#tool = tool;
     this.#config = config;
@@ -348,7 +352,7 @@ export class ToolHandler {
    */
   #connectionTimeoutError(): ToolCallTimeoutError {
     return new ToolCallTimeoutError(
-      `Tool "${this.#tool.name}" timed out after ${TOOL_CALL_TIMEOUT_MS}ms waiting for the browser connection to be established. The connection attempt will be retried automatically on the next tool call.`,
+      `Tool "${this.#tool.name}" timed out after ${MCP_REQUEST_TIMEOUT_MS}ms waiting for the browser connection to be established. The connection attempt will be retried automatically on the next tool call.`,
     );
   }
 
@@ -398,70 +402,106 @@ export class ToolHandler {
       pageUrl: string | undefined,
     ) => void,
   ): ReturnType<McpResponse['handle']> {
-    // The manager uses the same deadline for the opening WebSocket handshake.
-    // If other initialization work outlives it, discard the abandoned attempt.
-    const deadline = performance.now() + TOOL_CALL_TIMEOUT_MS;
-    const browser = await raceWithTimeout(context.ensureBrowser(deadline), {
-      timeoutMs: Math.ceil(deadline - performance.now()),
-      createError: () => this.#connectionTimeoutError(),
-      signal,
-      onTimeout: () => this.abandonPendingBrowserAttemptOnTimeout(),
-    });
-    logger?.(`${tool.name} browser: resolved`);
-    if (context.consumeReconnectNotice()) {
-      response.setReconnectNotice();
-    }
-    let page: McpPage | undefined;
-    try {
-      await validateToolFiles(tool, params, context, isLocalBrowser(browser));
-      signal.throwIfAborted();
-      if (isPageScopedTool(tool)) {
-        const pageId = routedPageId(tool, this.#config.resolved, params);
-        page =
-          pageId !== undefined
-            ? context.getPageById(pageId)
-            : context.getSelectedMcpPage();
-        await page?.init({emulateFocus: true});
-        signal.throwIfAborted();
-        response.setPage(page);
-        // A call that runs beside others can't tell its own errors apart.
-        if (tool.concurrency !== 'none') {
-          response.includeConsoleErrorsFrom(page);
-        }
-        if (tool.blockedByDialog) {
-          page.throwIfDialogOpen();
-        }
-        await tool.handler(
-          {
-            params,
-            page,
-            signal,
-          },
-          response,
-          context,
-        );
-      } else {
-        await tool.handler(
-          {
-            params,
-            signal,
-          },
-          response,
-          context,
-        );
+    const deadline = performance.now() + MCP_REQUEST_TIMEOUT_MS;
+    let cleanup: Promise<void> | undefined;
+    const disconnect = (candidate: Browser): void => {
+      if (!cleanup && this.disconnectOwnedConnection) {
+        cleanup = this.disconnectOwnedConnection(candidate).catch(err => {
+          logger?.('Failed to disconnect cancelled browser connection', err);
+        });
       }
-    } catch (err) {
+    };
+    let browser: Browser | undefined;
+    const onAbort = (): void => {
+      if (browser) {
+        disconnect(browser);
+      }
+    };
+    try {
+      const initializing = context.ensureBrowser(deadline, signal, disconnect);
+      try {
+        browser = await raceWithTimeout(initializing, {
+          timeoutMs: Math.ceil(deadline - performance.now()),
+          createError: () => this.#connectionTimeoutError(),
+          signal,
+          onTimeout: () => this.abandonPendingBrowserAttemptOnTimeout(),
+        });
+      } catch (err) {
+        // Keep the queue until initialization has actually settled.
+        await initializing.catch(() => {});
+        throw err;
+      }
+      signal.addEventListener('abort', onAbort, {once: true});
+      if (signal.aborted) {
+        onAbort();
+        signal.throwIfAborted();
+      }
+      logger?.(`${tool.name} browser: resolved`);
+      if (context.consumeReconnectNotice()) {
+        response.setReconnectNotice();
+      }
+      let page: McpPage | undefined;
+      try {
+        await validateToolFiles(tool, params, context, isLocalBrowser(browser));
+        signal.throwIfAborted();
+        if (isPageScopedTool(tool)) {
+          const pageId = routedPageId(tool, this.#config.resolved, params);
+          page =
+            pageId !== undefined
+              ? context.getPageById(pageId)
+              : context.getSelectedMcpPage();
+          await page?.init({emulateFocus: true});
+          signal.throwIfAborted();
+          response.setPage(page);
+          // A call that runs beside others can't tell its own errors apart.
+          if (tool.concurrency !== 'none') {
+            response.includeConsoleErrorsFrom(page);
+          }
+          if (tool.blockedByDialog) {
+            page.throwIfDialogOpen();
+          }
+          await tool.handler(
+            {
+              params,
+              page,
+              signal,
+            },
+            response,
+            context,
+          );
+        } else {
+          await tool.handler(
+            {
+              params,
+              signal,
+            },
+            response,
+            context,
+          );
+        }
+      } catch (err) {
+        signal.throwIfAborted();
+        response.setError(toError(err));
+      }
       signal.throwIfAborted();
-      response.setError(toError(err));
+      if (!browser.connected) {
+        throw new Error('Browser disconnected while running the tool.');
+      }
+      const devToolsData = await context.getDevToolsData(page);
+      signal.throwIfAborted();
+      onTelemetryData(devToolsData, context.getSelectedMcpPageUrl(page));
+      const result = await response.handle(
+        context,
+        this.#dataFormat(this.#config.resolved),
+      );
+      if (!browser.connected) {
+        throw new Error('Browser disconnected while formatting the response.');
+      }
+      return result;
+    } finally {
+      signal.removeEventListener('abort', onAbort);
+      await cleanup;
     }
-    signal.throwIfAborted();
-    const devToolsData = await context.getDevToolsData(page);
-    signal.throwIfAborted();
-    onTelemetryData(devToolsData, context.getSelectedMcpPageUrl(page));
-    return await response.handle(
-      context,
-      this.#dataFormat(this.#config.resolved),
-    );
   }
 
   /**

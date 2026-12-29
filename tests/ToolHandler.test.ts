@@ -44,6 +44,7 @@ import {
   type ToolConcurrency,
 } from '../src/tools/ToolDefinition.js';
 import {createTools} from '../src/tools/tools.js';
+import {MCP_REQUEST_TIMEOUT_MS} from '../src/utils/mcpRequestSafety.js';
 import {TaskRunner, type TaskQueue} from '../src/utils/TaskRunner.js';
 
 import {createMockMcpContext, createMockMcpPage} from './mocks.js';
@@ -425,7 +426,7 @@ describe('ToolHandler', () => {
           return guard;
         });
         await settle();
-        if (stage === 'context' || stage === 'browser') {
+        if (stage === 'context') {
           sinon.assert.calledOnceWithExactly(acquired);
         } else {
           sinon.assert.notCalled(acquired);
@@ -461,7 +462,50 @@ describe('ToolHandler', () => {
       });
     }
 
-    it('serializes select_page after a cancelled selection finishes', async () => {
+    it('holds the queue until owned connection cleanup settles', async () => {
+      const config = parseConfig();
+      const context = createMockMcpContext();
+      const browser = getMockBrowser();
+      context.ensureBrowser.resolves(browser);
+      const first = createMockMcpPage();
+      const second = createMockMcpPage();
+      context.getPageById.withArgs(1).returns(first);
+      context.getPageById.withArgs(2).returns(second);
+      const initialization = Promise.withResolvers<void>();
+      const cleanup = Promise.withResolvers<void>();
+      first.init.returns(initialization.promise);
+      const disconnect = sinon.spy(
+        async (_browser: Awaited<ReturnType<McpContext['ensureBrowser']>>) => {
+          initialization.resolve();
+          await cleanup.promise;
+        },
+      );
+      sinon
+        .stub(McpResponse.prototype, 'handle')
+        .resolves({content: [], structuredContent: {}});
+      const handler = new ToolHandler(
+        selectPage(config.resolved),
+        config,
+        async () => context,
+        sinon.spy(),
+        disconnect,
+      );
+      const controller = new AbortController();
+      const pending = handler.handle({pageId: 1}, {signal: controller.signal});
+      await settle();
+      sinon.assert.calledOnce(first.init);
+      controller.abort();
+      await assert.rejects(pending, {name: 'AbortError'});
+      sinon.assert.calledOnceWithExactly(disconnect, browser);
+      const next = handler.handle({pageId: 2});
+      await settle();
+      sinon.assert.notCalled(second.init);
+      cleanup.resolve();
+      assert.strictEqual((await next).isError, undefined);
+      sinon.assert.calledOnceWithExactly(context.selectPage, second);
+    });
+
+    it('skips a cancelled selection before admitting the next select_page', async () => {
       const config = parseConfig();
       const context = createMockMcpContext();
       context.ensureBrowser.resolves(getMockBrowser());
@@ -492,9 +536,7 @@ describe('ToolHandler', () => {
       sinon.assert.notCalled(context.selectPage);
       initialization.resolve();
       assert.strictEqual((await next).isError, undefined);
-      sinon.assert.calledTwice(context.selectPage);
-      sinon.assert.calledWithExactly(context.selectPage.firstCall, oldPage);
-      sinon.assert.calledWithExactly(context.selectPage.secondCall, nextPage);
+      sinon.assert.calledOnceWithExactly(context.selectPage, nextPage);
     });
 
     it('retains the queue while cancelled response processing settles', async () => {
@@ -2752,13 +2794,12 @@ describe('ToolHandler', () => {
     };
 
     const mockContext = createMockMcpContext();
-    mockContext.ensureBrowser.returns(
-      new Promise(() => {
-        // Simulates BrowserManager#ensureBrowser() hanging on a half-open
-        // socket: it never resolves or rejects on its own.
-      }),
-    );
-    const abandonPendingBrowserAttemptSpy = sinon.spy();
+    const initialization =
+      Promise.withResolvers<Awaited<ReturnType<McpContext['ensureBrowser']>>>();
+    mockContext.ensureBrowser.returns(initialization.promise);
+    const abandonPendingBrowserAttemptSpy = sinon.spy(() => {
+      initialization.reject(new Error('Connection abandoned'));
+    });
 
     const config = parseConfig();
 
@@ -2783,7 +2824,9 @@ describe('ToolHandler', () => {
       );
       sinon.assert.calledOnceWithExactly(
         mockContext.ensureBrowser,
-        1_000 + TOOL_CALL_TIMEOUT_MS,
+        1_000 + MCP_REQUEST_TIMEOUT_MS,
+        sinon.match.instanceOf(AbortSignal),
+        sinon.match.func,
       );
       sinon.assert.calledOnce(abandonPendingBrowserAttemptSpy);
     } finally {

@@ -657,7 +657,7 @@ describe('McpPage', () => {
       const initialization = mcpPage.init();
       mcpPage.dispose();
       page.resolve(pptrPage);
-      await initialization;
+      await assert.rejects(initialization, /disposed during initialization/);
 
       sinon.assert.notCalled(pptrPage.emulateFocusedPage);
       await assert.rejects(mcpPage.init(), /already been disposed/);

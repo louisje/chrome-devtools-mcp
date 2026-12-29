@@ -958,25 +958,42 @@ describe('McpContext', () => {
       return browser;
     }
 
-    it('serializes concurrent createPagesSnapshot() calls', async () => {
+    it('discovers stable page IDs without waiting for page initialization', async () => {
       const browser = createBrowser();
-      browser.targets.returns([createMockPuppeteerTarget()]);
+      browser.targets.returns([
+        createMockPuppeteerTarget(),
+        createMockPuppeteerTarget(),
+      ]);
       const {promise: initDone, resolve: finishInit} =
         Promise.withResolvers<void>();
-      const init = sinon.stub(McpPage.prototype, 'init').resolves();
-      init.onSecondCall().returns(initDone);
+      const init = sinon.stub(McpPage.prototype, 'init').returns(initDone);
       const context = createLazyContext(async () => browser);
       await context.ensureBrowser();
-      sinon.assert.calledOnce(init);
+      const pages = await context.createPagesSnapshot();
+      const ids = pages.map(page => page.id);
+      assert.strictEqual(ids.length, 2);
+      assert.strictEqual(context.getSelectedMcpPage().id, ids[0]);
+      const [first, second] = await Promise.all([
+        context.createPagesSnapshot(),
+        context.createPagesSnapshot(),
+      ]);
+      assert.deepStrictEqual(
+        first.map(page => page.id),
+        ids,
+      );
+      assert.deepStrictEqual(
+        second.map(page => page.id),
+        ids,
+      );
+      sinon.assert.notCalled(init);
 
-      const first = context.createPagesSnapshot();
-      const second = context.createPagesSnapshot();
-      await new Promise(resolve => setImmediate(resolve));
-      sinon.assert.calledTwice(init);
-
+      const selected = context.getPageById(pages[1].id);
+      const initialization = selected.init({emulateFocus: true});
+      sinon.assert.calledOnceWithExactly(init, {emulateFocus: true});
       finishInit();
-      await Promise.all([first, second]);
-      sinon.assert.calledThrice(init);
+      await initialization;
+      context.selectPage(selected);
+      assert.strictEqual(context.getSelectedMcpPage(), selected);
       context.dispose();
     });
 

@@ -375,6 +375,11 @@ export class McpPage implements ContextPage {
       });
     }
     await this.#initPromise;
+    if (this.#disposed || !this.#pptrPage) {
+      throw new Error(
+        `McpPage (id=${this.id}) was disposed during initialization.`,
+      );
+    }
     // Discovery skips focus emulation, but a later page tool still needs it.
     if (
       options?.emulateFocus !== false &&

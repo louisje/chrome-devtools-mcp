@@ -899,6 +899,52 @@ describe('browser', () => {
       });
     });
 
+    describe('disconnectOwnedConnection', () => {
+      it('waits for the owned connection to disconnect before reconnecting', async () => {
+        const first = createMockPuppeteerBrowser();
+        const second = createMockPuppeteerBrowser();
+        const unrelated = createMockPuppeteerBrowser();
+        const disconnected = Promise.withResolvers<void>();
+        first.disconnect.returns(disconnected.promise);
+        const connect = sinon.stub(puppeteer, 'connect');
+        connect.onFirstCall().resolves(first);
+        connect.onSecondCall().resolves(second);
+        const manager = new BrowserManager(
+          createMockServerConfig({browserUrl: 'http://127.0.0.1:9222'}),
+        );
+        assert.strictEqual(await manager.ensureBrowser(), first);
+        await manager.disconnectOwnedConnection(unrelated);
+        sinon.assert.notCalled(unrelated.disconnect);
+        const cleanup = manager.disconnectOwnedConnection(first);
+        const reconnect = manager.ensureBrowser();
+        await new Promise(resolve => setImmediate(resolve));
+        sinon.assert.calledOnce(first.disconnect);
+        sinon.assert.calledOnce(connect);
+        disconnected.resolve();
+        await cleanup;
+        assert.strictEqual(await reconnect, second);
+        sinon.assert.notCalled(first.close);
+        await manager.close();
+      });
+
+      it('prevents reconnect when disconnect fails', async () => {
+        const browser = createMockPuppeteerBrowser();
+        browser.disconnect.rejects(new Error('disconnect failed'));
+        const connect = sinon.stub(puppeteer, 'connect').resolves(browser);
+        const manager = new BrowserManager(
+          createMockServerConfig({browserUrl: 'http://127.0.0.1:9222'}),
+        );
+        await manager.ensureBrowser();
+        await assert.rejects(
+          manager.disconnectOwnedConnection(browser),
+          /disconnect failed/,
+        );
+        await assert.rejects(manager.ensureBrowser(), /disconnect failed/);
+        sinon.assert.calledOnce(connect);
+        sinon.assert.notCalled(browser.close);
+      });
+    });
+
     describe('abandonPendingAttempt', () => {
       it('discards a connect() resolution that arrives after being abandoned, and a fresh call still succeeds', async () => {
         const abandonedBrowser = createMockPuppeteerBrowser();

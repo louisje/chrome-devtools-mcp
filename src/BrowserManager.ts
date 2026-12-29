@@ -18,6 +18,7 @@ import type {
 } from './third_party/browser.js';
 import {loadBrowser, Mutex} from './third_party/index.js';
 import {devToolsActivePortPermissionError} from './utils/errorHandling.js';
+import {raceWithTimeout} from './utils/raceWithTimeout.js';
 import {
   logger,
   puppeteerLogger,
@@ -115,6 +116,7 @@ export class BrowserManager {
   #browser?: Browser;
   #browserMode?: 'launched' | 'connected';
   #initPromise?: Promise<Browser>;
+  #disconnecting?: Promise<void>;
   #mutex = new Mutex();
   #closingCount = 0;
   #config: ReadonlyServerConfig;
@@ -251,6 +253,7 @@ export class BrowserManager {
     // once the lock frees up, defeating the abandonment check entirely.
     const attempt = this.#browserAttempt;
     using guard = await this.#mutex.acquire();
+    await this.#disconnecting;
     if (this.#closingCount > 0) {
       throw new Error('Browser was closed while initializing.');
     }
@@ -282,23 +285,42 @@ export class BrowserManager {
   }
 
   /**
-   * Signals that whoever was waiting on the in-flight ensureBrowser() call
-   * has given up (e.g. a tool-call timeout). There's no way to cancel a
-   * pending connect()/launch(), so this doesn't stop it — it rotates the
-   * token to a fresh value and clears #initPromise, so a late-resolving
-   * attempt gets discarded by #ensureBrowserLocked() instead of silently
-   * installed for a caller who already walked away.
-   *
-   * Also forgets the cached #browser, if any. This only ever fires from a
-   * getContext()-level timeout, which covers both ensureBrowser() and the
-   * McpContext initialization built on it — if ensureBrowser() already
-   * resolved and it's that later step hanging (e.g. a dead CDP transport),
-   * the token rotation alone does nothing, since #browser is already
-   * cached. Safe to forget unconditionally here: a tool call that already
-   * received a Browser keeps using it, so forgetting the cached value only
-   * makes the next ensureBrowser() reconnect.
+   * Disconnect only the connection owned by this manager and still matching
+   * the caller's browser. New connections wait for disconnection to settle.
+   * A failed disconnect remains a barrier to reconnecting.
    */
+  async disconnectOwnedConnection(browser: Browser): Promise<void> {
+    if (this.#browser !== browser || this.#browserMode !== 'connected') {
+      return;
+    }
+    this.#browserAttempt = new BrowserAttempt();
+    this.#initPromise = undefined;
+    this.#browser = undefined;
+    this.#browserMode = undefined;
+    const disconnecting = raceWithTimeout(
+      Promise.resolve().then(() => browser.disconnect()),
+      {
+        timeoutMs: 5_000,
+        createError: () =>
+          new Error('Timed out disconnecting browser connection.'),
+      },
+    ).then(() => {
+      if (this.#disconnecting === disconnecting) {
+        this.#disconnecting = undefined;
+      }
+    });
+    this.#disconnecting = disconnecting;
+    await disconnecting;
+  }
+
+  /** Invalidate an unfinished connection attempt after its deadline. */
   abandonPendingAttempt(): void {
+    if (this.#browser && this.#browserMode === 'connected') {
+      void this.disconnectOwnedConnection(this.#browser).catch(err => {
+        logger?.('Failed to disconnect abandoned browser connection', err);
+      });
+      return;
+    }
     this.#browserAttempt = new BrowserAttempt();
     this.#initPromise = undefined;
     this.#forgetCurrentBrowser();
@@ -583,6 +605,11 @@ export class BrowserManager {
       connected.once('disconnected', () => this.#evictIfCurrent(connected));
       return connected;
     } catch (err) {
+      if (isAborted()) {
+        throw new Error(
+          'Connection attempt was abandoned before it completed.',
+        );
+      }
       const permissionError = devToolsActivePortPermissionError(err);
       if (permissionError) {
         throw permissionError;
@@ -608,7 +635,27 @@ export class BrowserManager {
   ): Promise<Browser> {
     for (let attempt = 1; ; attempt++) {
       try {
-        return await puppeteer.connect(connectOptions);
+        const remaining = Math.ceil(deadline - performance.now());
+        if (remaining <= 0 || isAborted()) {
+          throw new Error('Browser connection deadline expired.');
+        }
+        let abandoned = false;
+        const connecting = puppeteer
+          .connect(connectOptions)
+          .then(async browser => {
+            if (abandoned || isAborted()) {
+              await browser.disconnect();
+              throw new Error('Browser connection attempt was abandoned.');
+            }
+            return browser;
+          });
+        return await raceWithTimeout(connecting, {
+          timeoutMs: remaining,
+          createError: () => new Error('Browser connection deadline expired.'),
+          onTimeout: () => {
+            abandoned = true;
+          },
+        });
       } catch (error) {
         const code = extractTransientConnectCode(error);
         if (!code || attempt >= CONNECT_RETRY_ATTEMPTS || isAborted()) {
